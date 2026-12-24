@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+*.log
+*.pcap
+*.pcapng
+*.cap
+captures/
+credentials/
+local-config.*
+.DS_Store
+Thumbs.db
