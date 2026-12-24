@@ -102,6 +102,82 @@ footer{display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;color:
 <div class="events" id="hEvents"><div class="quiet">No checks performed.</div></div>
 <div class="note">The /status route is experimental and may be unavailable on Marauder. Checks contact only the explicitly configured private IP. Windows SD capacity requires the card to be mounted in a reader; it cannot access the card via COM3. No files are opened or listed.</div></section>
 <section class="panel"><div class="panelhead"><h2>Windows network interfaces</h2><span class="quiet" id="count">—</span></div><div class="tablewrap"><table><thead><tr><th>INTERFACE</th><th>STATE</th><th>LINK SPEED</th><th>RX TOTAL</th><th>TX TOTAL</th></tr></thead><tbody id="rows"><tr><td colspan="5" class="quiet">Awaiting telemetry...</td></tr></tbody></table></div><div class="note">Read-only local adapter statistics. Verify hotspot SSID, band and connected-client count in Windows Mobile Hotspot settings. Marauder USB status is shown above.</div></section>
+<section class="panel">
+    <div class="panelhead">
+        <h2>Device Health</h2>
+        <span id="healthState">CONNECTING</span>
+    </div>
+
+    <div class="telemetry">
+        <div class="card">
+            <div class="label">CONNECTION</div>
+            <div class="value" id="healthConnection">—</div>
+        </div>
+
+        <div class="card">
+            <div class="label">SERIAL PORT</div>
+            <div class="value" id="healthPort">—</div>
+        </div>
+
+        <div class="card">
+            <div class="label">BAUD RATE</div>
+            <div class="value" id="healthBaud">—</div>
+        </div>
+
+        <div class="card">
+            <div class="label">BYTES RECEIVED</div>
+            <div class="value" id="healthBytes">—</div>
+        </div>
+    </div>
+</section>
+<section class="panel">
+    <div class="panelhead">
+        <h2>Wireless Event Monitor</h2>
+        <span id="wirelessStatus">CONNECTING</span>
+    </div>
+
+    <div class="tablewrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Timestamp</th>
+                    <th>Event ID</th>
+                    <th>Severity</th>
+                </tr>
+            </thead>
+
+            <tbody id="wirelessEvents"></tbody>
+        </table>
+    </div>
+</section>
+<section class="panel">
+    <div class="panelhead">
+        <h2>ARP / Neighbor Cache</h2>
+        <span id="arpStatus">CONNECTING</span>
+    </div>
+
+    <div class="telemetry">
+        <div class="card">
+            <div class="label">REACHABLE</div>
+            <div class="value" id="arpReachable">—</div>
+        </div>
+
+        <div class="card">
+            <div class="label">STALE</div>
+            <div class="value" id="arpStale">—</div>
+        </div>
+
+        <div class="card">
+            <div class="label">UNREACHABLE</div>
+            <div class="value" id="arpUnreachable">—</div>
+        </div>
+
+        <div class="card">
+            <div class="label">PERMANENT</div>
+            <div class="value" id="arpPermanent">—</div>
+        </div>
+    </div>
+</section>
 <footer><span>PASSIVE / NO PACKET CAPTURE / LOCALHOST ONLY</span><span id="updated">Awaiting update</span></footer>
 </main><script>
 const $=id=>document.getElementById(id);
@@ -172,8 +248,177 @@ async function loadHealth(action){
 $('httpHealth').addEventListener('click',()=>loadHealth('http'));
 $('sdHealth').addEventListener('click',()=>loadHealth('sd'));
 loadHealth();
-</script></body></html>"""
+async function pollDeviceHealth() {
+    try {
+        const response = await fetch('/api/device-health', {
+            cache: 'no-store'
+        });
 
+        if (!response.ok) throw new Error('API unavailable');
+
+        const data = await response.json();
+
+        $('healthState').textContent = 'LIVE';
+        $('healthConnection').textContent = data.connected
+            ? (data.paused ? 'PAUSED' : 'CONNECTED')
+            : 'DISCONNECTED';
+
+        $('healthPort').textContent = data.serial_port ?? '—';
+        $('healthBaud').textContent = data.baud_rate ?? '—';
+        $('healthBytes').textContent = format(data.bytes_received);
+
+    } catch (error) {
+        $('healthState').textContent = 'API OFFLINE';
+    } finally {
+        setTimeout(pollDeviceHealth, 2000);
+    }
+}
+
+pollDeviceHealth();
+async function pollWirelessEvents() {
+    try {
+        const response = await fetch('/api/wireless-events', {
+            cache: 'no-store'
+        });
+
+        if (!response.ok) throw new Error('API unavailable');
+
+        const data = await response.json();
+
+        if (data.error) throw new Error(data.error);
+
+        const table = $('wirelessEvents');
+        table.replaceChildren();
+
+        for (const event of data.events) {
+            const row = document.createElement('tr');
+
+            for (const value of [
+                new Date(event.time).toLocaleString(),
+                event.event_id,
+                event.level
+            ]) {
+                const cell = document.createElement('td');
+                cell.textContent = value;
+                row.appendChild(cell);
+            }
+
+            if (event.level === 'Error') {
+                row.style.color = '#ff5555';
+            }
+
+            table.appendChild(row);
+        }
+
+        $('wirelessStatus').textContent =
+            'LIVE | ' + data.events.length + ' EVENTS';
+
+    } catch (error) {
+        $('wirelessStatus').textContent = 'UNAVAILABLE';
+    } finally {
+        setTimeout(pollWirelessEvents, 10000);
+    }
+}
+
+pollWirelessEvents();
+async function pollArpStats() {
+    try {
+        const response = await fetch('/api/arp-stats', {
+            cache: 'no-store'
+        });
+
+        if (!response.ok) throw new Error('API unavailable');
+
+        const data = await response.json();
+
+        if (data.error) throw new Error(data.error);
+
+        const stats = Object.fromEntries(
+            data.stats.map(item => [item.state, item.count])
+        );
+
+        $('arpReachable').textContent = stats.Reachable ?? 0;
+        $('arpStale').textContent = stats.Stale ?? 0;
+        $('arpUnreachable').textContent = stats.Unreachable ?? 0;
+        $('arpPermanent').textContent = stats.Permanent ?? 0;
+
+        $('arpStatus').textContent = 'LIVE';
+
+    } catch (error) {
+        $('arpStatus').textContent = 'UNAVAILABLE';
+    } finally {
+        setTimeout(pollArpStats, 5000);
+    }
+}
+
+pollArpStats();
+</script></body></html>"""
+def get_wireless_events():
+    script = r"""
+    $ErrorActionPreference = 'Stop'
+    $events = @(Get-WinEvent `
+        -LogName 'Microsoft-Windows-WLAN-AutoConfig/Operational' `
+        -MaxEvents 25 | ForEach-Object {
+            [pscustomobject]@{
+                time = $_.TimeCreated.ToString('o')
+                event_id = $_.Id
+                level = $_.LevelDisplayName
+            }
+        })
+
+    ConvertTo-Json -InputObject $events -Compress
+    """
+
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True
+        )
+
+        return {
+            "events": json.loads(result.stdout.lstrip("\ufeff"))
+        }
+
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {
+            "events": [],
+            "error": "Wireless event log unavailable"
+        }
+
+
+def get_arp_stats():
+    script = r"""
+    $ErrorActionPreference = 'Stop'
+    $stats = @(Get-NetNeighbor -AddressFamily IPv4 |
+        Group-Object State |
+        ForEach-Object {
+            [pscustomobject]@{
+                state = $_.Name
+                count = $_.Count
+            }
+        })
+
+    ConvertTo-Json -InputObject $stats -Compress
+    """
+
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True
+        )
+
+        return {
+            "stats": json.loads(result.stdout.lstrip("\ufeff"))
+        }
+
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {"stats": [], "error": "ARP statistics unavailable"}
 def collect(ssid):
     data = {"ssid": ssid, "timestamp": time.time(), "adapters": [], "error": None}
     if platform.system() != "Windows":
@@ -203,6 +448,11 @@ class MarauderLink:
         self.events = []
         self.pending = b""
 
+        self.client_monitor = {}  # MAC -> {"last_seen": timestamp, "state": "connected"/"disconnected", "reconnect_time": None}
+        self.handshake_captures = []  # List of captured handshakes
+        self.deauth_attacks = []  # Active deauth attacks
+        self.last_scan_results = []  # Latest scan results
+
     def event(self, message):
         self.events.append({"time": time.time(), "message": message})
         self.events = self.events[-40:]
@@ -219,6 +469,50 @@ class MarauderLink:
         if count:
             self.metrics[count.group(1).title()] = int(count.group(2))
 
+        # Detect client connections/disconnections
+        client_match = re.search(r"(?i)(?:client|station)\s+([0-9A-Fa-f:]{17})\s+(connected|disconnected|authenticated)", line)
+        if client_match:
+            mac = client_match.group(1).upper()
+            state = client_match.group(2).lower()
+
+            if mac not in self.client_monitor:
+                self.client_monitor[mac] = {
+                    "first_seen": time.time(),
+                    "last_seen": time.time(),
+                    "state": state,
+                    "reconnection_count": 0,
+                    "events": []
+                }
+            else:
+                old_state = self.client_monitor[mac]["state"]
+                if old_state != state:
+                    if old_state == "disconnected" and state == "connected":
+                        self.client_monitor[mac]["reconnection_count"] += 1
+                        reconnect_time = time.time() - self.client_monitor[mac].get("disconnect_time", time.time())
+                        self.client_monitor[mac]["last_reconnect_time"] = reconnect_time
+                    
+                    if state == "disconnected":
+                        self.client_monitor[mac]["disconnect_time"] = time.time()
+                    
+                    self.client_monitor[mac]["state"] = state
+                
+                self.client_monitor[mac]["last_seen"] = time.time()
+            
+            # Add to events for UI display
+            self.event(f"Client {mac} {state}")
+        
+        # ✅ DETECT HANDSHAKE CAPTURES:
+        handshake_match = re.search(r"(?i)(handshake|capture)\s+(?:for|of)\s+([0-9A-Fa-f:]{17})\s+(?:saved|captured)", line)
+        if handshake_match:
+            mac = handshake_match.group(2).upper()
+            capture = {
+                "mac": mac,
+                "timestamp": time.time(),
+                "type": "WPA handshake",
+                "file": f"handshake_{mac.replace(':', '')}_{int(time.time())}.pcap"
+            }
+            self.handshake_captures.append(capture)
+            self.event(f"Handshake captured for {mac}")
     def _read_loop(self, handle):
         while True:
             with self.lock:
@@ -292,7 +586,7 @@ class MarauderLink:
 
     def command(self, action, param=None):
         commands = {
-            "info" : b"INFO\n",
+            "info" : b"info\r\n",
             "stop" : b"STOP\n",
             "scan" : b"SCAN\n",
             "deauth" : b"DEAUTH\n",
@@ -338,6 +632,86 @@ class MarauderLink:
                     "bytes": self.bytes, "info": dict(self.info), "metrics": dict(self.metrics),
                     "events": list(self.events)}
 
+    def get_client_stats(self):
+        """Get statistics about monitored clients"""
+        with self.lock:
+            if not hasattr(self, 'client_monitor'):
+                return {
+                    "total_clients": 0,
+                    "connected_clients": 0,
+                    "disconnected_clients": 0,
+                    "reconnection_events": 0,
+                    "handshakes_captured": len(getattr(self, 'handshake_captures', [])),
+                    "clients": []
+                }
+            
+            connected = [mac for mac, data in self.client_monitor.items() 
+                        if data.get("state") == "connected"]
+            disconnected = [mac for mac, data in self.client_monitor.items() 
+                          if data.get("state") == "disconnected"]
+            
+            return {
+                "total_clients": len(self.client_monitor),
+                "connected_clients": len(connected),
+                "disconnected_clients": len(disconnected),
+                "reconnection_events": sum(data.get("reconnection_count", 0) 
+                                         for data in self.client_monitor.values()),
+                "handshakes_captured": len(getattr(self, 'handshake_captures', [])),
+                "clients": list(self.client_monitor.keys())[:20]  # First 20 clients
+            }
+    
+    def get_attack_status(self):
+        """Get current attack status"""
+        with self.lock:
+            if not hasattr(self, 'deauth_attacks'):
+                return {
+                    "deauth_active": False,
+                    "beacon_active": False,
+                    "active_attacks": 0,
+                    "attack_types": []
+                }
+            
+            deauth_active = any("deauth" in str(a.get("type", "")).lower() 
+                              for a in self.deauth_attacks)
+            beacon_active = any("beacon" in str(a.get("type", "")).lower() 
+                               for a in self.deauth_attacks)
+            
+            return {
+                "deauth_active": deauth_active,
+                "beacon_active": beacon_active,
+                "active_attacks": len(self.deauth_attacks),
+                "attack_types": list(set([a.get("type", "unknown") 
+                                         for a in self.deauth_attacks]))
+            }
+    
+    def start_attack(self, attack_type, target=None):
+        """Start an attack and track it"""
+        with self.lock:
+            if not hasattr(self, 'deauth_attacks'):
+                self.deauth_attacks = []
+            
+            attack = {
+                "type": attack_type,
+                "target": target,
+                "start_time": time.time(),
+                "id": len(self.deauth_attacks) + 1
+            }
+            self.deauth_attacks.append(attack)
+            return attack
+    
+    def stop_attack(self, attack_id):
+        """Stop a specific attack"""
+        with self.lock:
+            if not hasattr(self, 'deauth_attacks'):
+                return None
+            
+            for i, attack in enumerate(self.deauth_attacks):
+                if attack.get("id") == attack_id:
+                    attack["end_time"] = time.time()
+                    attack["duration"] = attack["end_time"] - attack["start_time"]
+                    self.deauth_attacks.pop(i)
+                    return attack
+            return None
 
 
 _PRIVATE_NETS = tuple(ipaddress.IPv4Network(s) for s in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -464,6 +838,31 @@ def make_server(port, ssid, device_port="COM3", device_ip=None, sd_drive=None):
                 with health_lock:
                     body = json.dumps(health).encode("utf-8")
                 self.send_payload(body, "application/json; charset=utf-8")
+            elif self.path == "/api/arp-stats":
+                data = get_arp_stats()
+                self.send_payload(
+                    json.dumps(data).encode("utf-8"),
+                    "application/json; charset=utf-8"
+                )
+            elif self.path == "/api/wireless-events":
+                data = get_wireless_events()
+                self.send_payload(
+                    json.dumps(data).encode("utf-8"),
+                    "application/json; charset=utf-8"
+                )
+            elif self.path == "/api/device-health":
+                status = link.status()
+                data = {
+                    "connected": status.get("connected", False),
+                    "serial_port": status.get("port"),
+                    "baud_rate": 115200,
+                    "paused": status.get("paused", False),
+                    "bytes_received": status.get("bytes", 0)
+                }
+                self.send_payload(
+                    json.dumps(data).encode("utf-8"),
+                    "application/json; charset=utf-8"
+                )
             else:
                 self.send_error(404)
         def do_POST(self):
